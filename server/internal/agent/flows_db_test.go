@@ -703,3 +703,37 @@ func TestModerationFlow(t *testing.T) {
 		t.Fatalf("disabled moderation acted: %v", h.ad.acts())
 	}
 }
+
+func groupInbound(id, user, text string, mentioned bool) channel.Inbound {
+	return channel.Inbound{Channel: channel.QQBot, ChatType: channel.ChatGroup, ChatID: "G1",
+		SenderID: user, SenderName: user, MessageID: id, Text: text, Mentioned: mentioned}
+}
+
+func (h *harness) waitWorker(t *testing.T) {
+	t.Helper()
+	waitUntil(t, "会话队列清空", func() bool {
+		h.o.mu.Lock()
+		defer h.o.mu.Unlock()
+		return len(h.o.workers) == 0
+	})
+}
+
+func TestGroupAnnouncementContext(t *testing.T) {
+	h := newHarness(t, func(llm.Request) string { return "正常点名的答案" })
+	h.o.cfg.Agent.AckEnabled = true
+	in := groupInbound("notice", "A", "今晚维护", false)
+	in.SenderRole = channel.RoleAdmin
+	h.o.Handle(in)
+	h.waitWorker(t)
+	if len(h.llm.reqs) != 0 || len(h.ad.texts()) != 0 {
+		t.Fatalf("未点名的公告触发了回答或回执：%v", h.ad.texts())
+	}
+
+	in.MessageID, in.Text, in.Mentioned = "normal", "请问怎么使用", true
+	h.o.Handle(in)
+	h.waitWorker(t)
+	if len(h.llm.reqs) != 1 || len(h.ad.texts()) != 2 ||
+		!strings.Contains(groupJSON(lastUser(h.llm.reqs[0]).Content), "今晚维护") {
+		t.Fatalf("管理员普通点名应触发，且背景应包含公告：%v", h.ad.texts())
+	}
+}

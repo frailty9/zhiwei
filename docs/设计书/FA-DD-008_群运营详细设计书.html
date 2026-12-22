@@ -29,6 +29,8 @@
 <tr><td>0.2</td><td>2026-10-24</td><td>QQ 欢迎语支持自定义 Markdown（formatQq）、{at} / {brand} / {ask:问题} 占位、样式预设、实时预览与发送测试</td></tr>
 <tr><td>0.3</td><td>2026-10-25</td><td>按群设置（4.6，覆盖主动回复 / 静默阈值 / 欢迎 / 审核 / 反思 / 排行）；问题排行（4.7，含私聊来源、趋势、改名 / 合并 / 删除）；群时间线写入图片占位</td></tr>
 <tr><td>0.4</td><td>2026-11-05</td><td>入群审核支持 Telegram：申请不带答案时私聊申请人索取（<code>join_pending</code>，超时自动拒绝 / 留给管理员），核对接口为空时由模型按审核标准判定；新增群消息治理（4.8：规则层 + 模型层，删消息 / 禁言 / 封禁、累计升级封禁、误判恢复，<code>group_members</code> / <code>moderation_actions</code>）；按群设置新增 moderation</td></tr>
+<tr><td>0.5</td><td>2026-12-18</td><td>群时间线合并全体提醒标记，排除命令与主动回复</td></tr>
+<tr><td>0.10</td><td>2026-12-22</td><td>全体提醒按普通群消息记录和扫描</td></tr>
 </tbody>
 </table>
 <hr>
@@ -55,7 +57,7 @@
 
 <h2>2. 前提</h2>
 <h3>2.1 系统构成</h3>
-<p>入站事件经编排器 <code>Handle</code> 分流：入群事件 → 记入群时间、欢迎；入群申请 → 审核（独立 goroutine）；私聊 → 有待回答的入群申请时当作验证答案，否则按「响应私聊」开关进入问答；群消息 → 先过治理（规则层命中即丢弃），再写时间线，只有 @ 机器人的继续走问答流程。主动回复是独立后台循环 <code>RunProactive</code>，超时申请由 <code>RunJoinSweeper</code> 每分钟扫一次，都每轮重新读取设置，改设置无需重启。</p>
+<p>入站事件经编排器 <code>Handle</code> 分流：入群事件 → 记入群时间、欢迎；入群申请 → 审核（独立 goroutine）；私聊 → 有待回答的入群申请时当作验证答案，否则按「响应私聊」开关进入问答；群消息 → 先过治理（规则层命中即丢弃），再写时间线，明确 @ 机器人的消息继续问答。主动回复是独立后台循环 <code>RunProactive</code>，超时申请由 <code>RunJoinSweeper</code> 每分钟扫一次，都每轮重新读取设置，改设置无需重启。</p>
 <h3>2.2 技术要素</h3>
 <ul>
 <li>可答性判断与后台结构化调用统一走 <code>askJSON</code>：一次无工具、无历史的调用，system 恒定、数据在 user 侧、宽松解析首个 <code>{…}</code>；每次调用记 <code>llm_calls.purpose</code>（judge / reflect / compact / promote / join_review / moderation）。</li>
@@ -95,9 +97,9 @@
 <h3>4.1 群时间线写入（F-01）</h3>
 <ol>
 <li>S-01 群 / 频道消息先过群白名单，不在白名单直接丢弃。</li>
-<li>S-02 不带图片的整句命令（重置 / 帮助 / 人工）→ 不写。带图片的消息正文后追加占位「[图片]」（多张为「[图片×N]」），只有图片的写占位；正文与图片都没有 → 不写。时间线只存文字，图片本身不下载（FA-DD-004 4.12）。</li>
-<li>S-03 写入 <code>(channel, chat_type, chat_id, user_id, user_name, role, content, platform_msg_id, mentioned)</code>。同一平台消息重复投递只合并 <code>mentioned = 旧值 OR 新值</code>：QQ 全量模式下同一条 @ 消息会以 GROUP_MESSAGE_CREATE 与 GROUP_AT_MESSAGE_CREATE 各推一次，前者可能识别不出 @。</li>
-<li>S-04 未 @ 机器人的消息到此结束；@ 机器人的继续走 FA-DD-004 问答流程。</li>
+<li>S-02 空消息与不带图片的整句命令（重置 / 帮助 / 人工）跳过。图片以「[图片]」或「[图片×N]」占位（FA-DD-004 4.12）。QQ 全体提醒的正文按普通群消息写入，可作为群背景。</li>
+<li>S-03 写入 <code>group_messages</code> 后返回记录 ID 和时间。同一平台消息重复投递时合并 <code>mentioned</code>（逻辑 OR）。</li>
+<li>S-04 只有当前事件明确点名机器人时进入 FA-DD-004 问答流程。</li>
 <li>角色来源：QQ 取事件 <code>author.member_role</code>；TG 取 <code>getChatAdministrators</code>（creator → owner、administrator → admin，按群缓存 10 分钟，失败也缓存空表）。</li>
 <li>保留：群时间线保留 <code>回看窗口 + 静置阈值</code>（且至少 1 天），清理在反思循环中执行，与反思开关无关；主动回复记录保留 90 天。</li>
 </ol>

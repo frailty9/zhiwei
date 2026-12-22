@@ -67,8 +67,10 @@ type worker struct {
 
 // queued 一条待处理的入站消息及其图片（下载入口）。
 type queued struct {
-	msg    store.Message
-	images []channel.Image
+	msg     store.Message
+	groupID int64
+	groupAt time.Time
+	images  []channel.Image
 }
 
 func NewOrchestrator(st *store.Store, reg *channel.Registry, log *slog.Logger) *Orchestrator {
@@ -176,12 +178,13 @@ func (o *Orchestrator) Handle(in channel.Inbound) {
 		}
 	}
 
-	// 群消息先过治理（规则层命中即丢弃），再一律进群时间线（主动回复 / 反思沉淀的素材），之后只有 @ 机器人的才进入问答流程
+	// 群消息先过治理并写入时间线，再按提及类型分流。
+	var groupMsg store.GroupMessage
 	if group {
 		if o.moderate(ctx, cfg, in) {
 			return
 		}
-		o.bufferGroupMessage(ctx, in)
+		groupMsg = o.bufferGroupMessage(ctx, in)
 		if !in.Mentioned {
 			return
 		}
@@ -220,7 +223,7 @@ func (o *Orchestrator) Handle(in channel.Inbound) {
 		}
 		o.reply(ctx, conv, in.MessageID, replyReset)
 		return
-	case cmdHelp.MatchString(in.Text) || strings.TrimSpace(in.Text) == "":
+	case cmdHelp.MatchString(in.Text) || (!group && strings.TrimSpace(in.Text) == ""):
 		o.reply(ctx, conv, in.MessageID, helpText(cfg))
 		return
 	case cmdHandoff.MatchString(in.Text):
@@ -234,7 +237,7 @@ func (o *Orchestrator) Handle(in channel.Inbound) {
 		}
 		return
 	}
-	o.enqueue(conv, queued{msg: msg, images: in.Images}, in.Quoted)
+	o.enqueue(conv, queued{msg: msg, groupID: groupMsg.ID, groupAt: groupMsg.CreatedAt, images: in.Images}, in.Quoted)
 }
 
 func helpText(cfg settings.All) string {
@@ -307,8 +310,13 @@ func (o *Orchestrator) turn(convID int64, batch []queued, quoted string) {
 		msgs[i], texts[i] = q.msg, q.msg.Content
 	}
 	conv, err := o.st.Conversation(ctx, convID)
-	// 不进入问答（人工接待中 / LLM 未配置）时图片照样下载保存，留给后台人工查看
-	if err != nil || conv.Status == store.ConvHandoff || brain == nil {
+	last := batch[len(batch)-1]
+	replyTo := last.msg.PlatformMsgID
+	group := isGroupContext(conv.Channel, conv.ChatType)
+	blank := group && strings.TrimSpace(sanitize(strings.Join(texts, ""))) == "" && strings.TrimSpace(sanitize(quoted)) == ""
+
+	// 不进入问答时照样保存附图，留给后台人工查看。
+	if err != nil || conv.Status == store.ConvHandoff || (brain == nil && !blank) {
 		if err == nil && brain == nil && conv.Status != store.ConvHandoff {
 			o.log.Warn("LLM 未配置，跳过自动回复", "conv", convID)
 		}
@@ -319,16 +327,25 @@ func (o *Orchestrator) turn(convID int64, batch []queued, quoted string) {
 		}
 		return
 	}
-	replyTo := msgs[len(msgs)-1].PlatformMsgID
 
 	history, err := o.history(ctx, conv, msgs, cfg.Agent)
 	if err != nil {
 		o.log.Error("读取历史失败", "err", err)
 		return
 	}
+	in := RunInput{History: historyMessages(history), Texts: texts, Quoted: quoted}
+	if group {
+		background, hasOwnMessage := o.replyGroupContext(ctx, conv, batch, history, cfg.Agent.HistoryLimit)
+		in.GroupContext = background
+		in.Target = groupAnswerTarget{UserID: conv.UserID, UserName: last.msg.SenderName, MessageID: replyTo}
+		if blank && (brain == nil || !hasOwnMessage) {
+			o.reply(ctx, conv, replyTo, helpText(cfg))
+			return
+		}
+	}
 
 	// 群里推理要几秒到几十秒，先回一句让用户知道机器人接到了（被动回复；不落库、不进历史）
-	if cfg.Agent.AckEnabled && (conv.ChatType == channel.ChatGroup || conv.ChatType == channel.ChatGuild) {
+	if cfg.Agent.AckEnabled && group {
 		out := channel.Outbound{ChatType: conv.ChatType, ChatID: conv.ChatID, Text: replyAck, ReplyTo: replyTo, Seq: seqFor(replyTo, 0)}
 		if err := o.reg.Send(ctx, conv.Channel, out); err != nil {
 			o.log.Warn("发送收到提示失败", "conv", convID, "err", err)
@@ -336,7 +353,6 @@ func (o *Orchestrator) turn(convID int64, batch []queued, quoted string) {
 	}
 
 	// 图片下载放在「收到」提示之后：下载最长十几秒，先让用户知道机器人接到了
-	in := RunInput{History: history, Texts: texts, Quoted: quoted}
 	imgs, sent := o.batchImages(ctx, batch)
 	in.ImageCount = sent
 	if cfg.Agent.Vision {
@@ -373,7 +389,7 @@ func fallbackText(cfg settings.All) string {
 
 // history 取上下文起点后的最近消息（不含本批），遇到超过 IdleResetMin 的空档就截断——
 // 隔了半小时的新问题不该背着旧话题的包袱。
-func (o *Orchestrator) history(ctx context.Context, conv store.Conversation, batch []store.Message, ag settings.Agent) ([]llm.Message, error) {
+func (o *Orchestrator) history(ctx context.Context, conv store.Conversation, batch []store.Message, ag settings.Agent) ([]store.Message, error) {
 	if ag.HistoryLimit == 0 {
 		return nil, nil
 	}
@@ -405,6 +421,10 @@ func (o *Orchestrator) history(ctx context.Context, conv store.Conversation, bat
 	if len(kept) > ag.HistoryLimit {
 		kept = kept[len(kept)-ag.HistoryLimit:]
 	}
+	return kept, nil
+}
+
+func historyMessages(kept []store.Message) []llm.Message {
 	// 历史里的客户消息同样是不可信数据，剥掉伪造定界符；人工回复以助手身份出现并注明
 	out := make([]llm.Message, 0, len(kept))
 	for _, m := range kept {
@@ -417,7 +437,7 @@ func (o *Orchestrator) history(ctx context.Context, conv store.Conversation, bat
 			out = append(out, llm.Message{Role: llm.RoleAssistant, Content: "（人工客服）" + m.Content})
 		}
 	}
-	return mergeRoles(out), nil
+	return mergeRoles(out)
 }
 
 // mergeRoles 合并相邻同角色消息：连发多条的客户消息、拆条发送的回复在模型眼里是一条。
@@ -633,7 +653,7 @@ func (o *Orchestrator) Playground(ctx context.Context, adminID int64, text strin
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.Agent.RunTimeoutSec)*time.Second)
 	defer cancel()
 	start := time.Now()
-	in.History = history
+	in.History = historyMessages(history)
 	res, runErr := brain.Run(runCtx, in)
 	latency := time.Since(start)
 	o.recordCall(conv.ID, res, runErr, latency)
@@ -660,22 +680,20 @@ func chatAllowed(ag settings.Agent, ch, chatID string) bool {
 	return ag.AllowAllChats || slices.Contains(ag.Chats, chatKey(ch, chatID))
 }
 
-// bufferGroupMessage 群消息写入群时间线。整句命令与空消息不进（它们不是问题，也不是客服答复）。
-func (o *Orchestrator) bufferGroupMessage(ctx context.Context, in channel.Inbound) {
-	text := strings.TrimSpace(in.Text)
-	if isCommand(text) && len(in.Images) == 0 {
-		return
+// bufferGroupMessage 群消息写入群时间线。忽略空消息和纯文字命令。
+func (o *Orchestrator) bufferGroupMessage(ctx context.Context, in channel.Inbound) store.GroupMessage {
+	text := withImageNote(strings.TrimSpace(in.Text), len(in.Images))
+	if text == "" || isCommand(text) {
+		return store.GroupMessage{}
 	}
-	if text = withImageNote(text, len(in.Images)); text == "" {
-		return
-	}
-	err := o.st.AddGroupMessage(ctx, store.GroupMessage{
+	m := store.GroupMessage{
 		Channel: in.Channel, ChatType: in.ChatType, ChatID: in.ChatID, UserID: in.SenderID, UserName: in.SenderName,
 		Role: in.SenderRole, Content: text, PlatformMsgID: in.MessageID, Mentioned: in.Mentioned,
-	})
-	if err != nil {
+	}
+	if err := o.st.AddGroupMessage(ctx, &m); err != nil {
 		o.log.Warn("群消息写入时间线失败", "err", err)
 	}
+	return m
 }
 
 func isCommand(text string) bool {

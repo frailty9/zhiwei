@@ -29,9 +29,11 @@ type Step struct {
 }
 
 type RunInput struct {
-	History []llm.Message
-	Texts   []string
-	Quoted  string
+	History      []llm.Message
+	Texts        []string
+	Quoted       string
+	GroupContext string
+	Target       groupAnswerTarget
 	// Proactive 主动回复模式：没人 @ 机器人，只在有确切依据时补位；只给检索工具，不转人工
 	Proactive bool
 	// Images 随本轮交给模型的图片；ImageCount 客户本轮发来的总张数（关闭识图或下载失败时多于 len(Images)）
@@ -151,7 +153,7 @@ func (b *Brain) Run(ctx context.Context, in RunInput) (RunResult, error) {
 	cur := len(in.History) // 本轮 user 消息的下标
 	msgs := append(append([]llm.Message{}, in.History...), llm.Message{
 		Role:    llm.RoleUser,
-		Content: userPrompt(res.KBHits, in.Quoted, in.Texts, in.Proactive, imageNote(len(images), total)),
+		Content: userPrompt(res.KBHits, in, imageNote(len(images), total)),
 		Images:  images,
 	})
 	res.Images = len(images)
@@ -176,7 +178,7 @@ func (b *Brain) Run(ctx context.Context, in RunInput) (RunResult, error) {
 		// 带图被拒（多半是模型不支持识图）：去掉图片、改成「看不到图片」的说明，本轮重来一次
 		if err != nil && len(msgs[cur].Images) > 0 && imageRejected(err) {
 			msgs[cur].Images = nil
-			msgs[cur].Content = userPrompt(res.KBHits, in.Quoted, in.Texts, in.Proactive, imageNote(0, total))
+			msgs[cur].Content = userPrompt(res.KBHits, in, imageNote(0, total))
 			res.Images, res.ImagesDropped = 0, true
 			retried = true
 			round--
