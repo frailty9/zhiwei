@@ -34,7 +34,7 @@ type RunInput struct {
 	Quoted       string
 	GroupContext string
 	Target       groupAnswerTarget
-	// Proactive 主动回复模式：没人 @ 机器人，只在有确切依据时补位；只给检索工具，不转人工
+	// Proactive 主动回复使用只读工具，允许模型选择静默。
 	Proactive bool
 	// Images 随本轮交给模型的图片；ImageCount 客户本轮发来的总张数（关闭识图或下载失败时多于 len(Images)）
 	Images     []llm.Image
@@ -63,11 +63,12 @@ type HandoffRequest struct {
 
 // Brain 单次推理所需的不可变依赖快照；设置变更时整体替换。
 type Brain struct {
-	client llm.Client
-	index  *kb.Index
-	cfg    settings.All
-	system string
-	skills map[string]skill.Skill
+	client      llm.Client
+	index       *kb.Index
+	cfg         settings.All
+	system      string
+	judgeSystem string
+	skills      map[string]skill.Skill
 	// catalog 实时模型目录；nil = 未开启
 	catalog *catalog.Client
 	// tools 全量工具；proactiveTools 主动模式只读工具（不转人工）。顺序固定，保持请求前缀可缓存
@@ -85,8 +86,9 @@ func NewBrain(client llm.Client, index *kb.Index, cfg settings.All, skills []ski
 	}
 	b := &Brain{
 		client: client, index: index, cfg: cfg, catalog: cat,
-		system: systemPrompt(cfg.Brand, cfg.Agent.ExtraPrompt, cfg.Agent.ReplyMarkdown, skills, cat != nil),
-		skills: map[string]skill.Skill{},
+		system:      systemPrompt(cfg.Brand, cfg.Agent.ExtraPrompt, cfg.Agent.ReplyMarkdown, skills, cat != nil),
+		judgeSystem: answerableSystem(cfg.Brand, skills),
+		skills:      map[string]skill.Skill{},
 	}
 	// 顺序固定：kb_search, transfer_to_human, model_catalog, read_skill；主动模式去掉 transfer_to_human
 	b.tools = append(b.tools, baseTools...)
@@ -167,7 +169,11 @@ func (b *Brain) Run(ctx context.Context, in RunInput) (RunResult, error) {
 		// 工具轮次用尽：去掉工具再问一次，逼模型基于已有信息作答
 		if round >= ag.MaxToolRounds {
 			req.Tools = nil
-			req.Messages = append(msgs, llm.Message{Role: llm.RoleUser, Content: "（系统：工具调用次数已用尽，请基于已有信息直接回复客户。）"})
+			task := "工具调用次数已用尽，请基于已有信息直接回复客户。"
+			if in.Proactive {
+				task = "工具调用次数已用尽，仍须遵守主动回复规则。无法提供有效帮助时只输出 " + NoAnswer + "。"
+			}
+			req.Messages = append(msgs, llm.Message{Role: llm.RoleUser, Content: "（系统：" + task + "）"})
 		}
 		resp, err := b.client.Chat(ctx, req)
 		res.LLMCalls++
@@ -197,6 +203,9 @@ func (b *Brain) Run(ctx context.Context, in RunInput) (RunResult, error) {
 		}
 		msgs = append(msgs, llm.Message{Role: llm.RoleAssistant, Content: resp.Content, ToolCalls: resp.ToolCalls})
 		for _, tc := range resp.ToolCalls {
+			if in.Proactive && tc.Name == "transfer_to_human" {
+				return res, nil
+			}
 			out := b.execTool(ctx, tc, &res)
 			res.Steps = append(res.Steps, Step{Tool: tc.Name, Args: tc.Arguments, Result: truncateRunes(out, 2000)})
 			msgs = append(msgs, llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, Content: out})
