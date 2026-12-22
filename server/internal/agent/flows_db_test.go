@@ -344,6 +344,30 @@ func TestProactiveModelCanStaySilent(t *testing.T) {
 	}
 }
 
+func TestProactiveStaffIntervenesDuringRun(t *testing.T) {
+	var h *harness
+	h = newHarness(t, func(req llm.Request) string {
+		if strings.Contains(req.System, "分诊员") {
+			return `{"answer":true}`
+		}
+		h.groupMsg(t, "staff", "admin", "我来看一下", "staff1", time.Now())
+		return "在控制台创建令牌。"
+	})
+	ctx := context.Background()
+	chat := store.ChatRef{Channel: channel.QQBot, ChatType: channel.ChatGroup, ChatID: "G1"}
+	now := time.Now()
+	if err := h.st.SetCursor(ctx, proactiveCursorPrefix+chat.Key(), now.Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	h.groupMsg(t, "A", "member", "如何创建令牌", "q1", now.Add(-5*time.Minute))
+	if err := h.o.proactiveChat(ctx, h.cfg, chat); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.llm.reqs) != 2 || len(h.ad.texts()) > 0 {
+		t.Fatal("推理期间管理员已介入，应取消主动回复")
+	}
+}
+
 func TestProactiveWithoutHistory(t *testing.T) {
 	h := newHarness(t, func(req llm.Request) string {
 		if strings.Contains(req.System, "分诊员") {

@@ -33,6 +33,7 @@
 <tr><td>0.6</td><td>2026-12-18</td><td>主动判断与回答共用近期背景</td></tr>
 <tr><td>0.7</td><td>2026-12-18</td><td>主动回复的群聊背景复用历史消息条数</td></tr>
 <tr><td>0.8</td><td>2026-12-20</td><td>主动分诊结合技能目录判断客服是否值得介入</td></tr>
+<tr><td>0.9</td><td>2026-12-20</td><td>发送主动回复前复查人工介入和回复状态</td></tr>
 <tr><td>0.10</td><td>2026-12-22</td><td>全体提醒按普通群消息记录和扫描</td></tr>
 </tbody>
 </table>
@@ -120,7 +121,9 @@
   G2 --&gt;|false 或判断失败| X2
   G2 --&gt;|true| G3{闸 3 主动模式推理}
   G3 --&gt;|__NO_ANSWER__ / 空 / 出错| X2
-  G3 --&gt;|有答案| SEND[引用代表消息回复 + 记会话与 proactive_replies]</code></pre>
+  G3 --&gt;|有回复| CHECK{仍需介入且配置有效}
+  CHECK --&gt;|否| X2
+  CHECK --&gt;|是| SEND[引用代表消息回复 + 记会话与 proactive_replies]</code></pre>
 <ol>
 <li>S-00 全局开启或任一群单独开启时循环才扫描；逐群只处理 <code>ProactiveOn</code> 为真的群（4.6）。</li>
 <li>S-01 <code>until = now − 该群静默阈值</code>（<code>ProactiveSilence</code>：群策略 silenceSec 优先，否则全局）；无游标（群第一次被扫描）→ 游标设为 until 后结束（上线前的积压一律不补）；<code>until ≤ 游标</code> → 结束。</li>
@@ -129,7 +132,7 @@
 <li>S-04 闸 1 抑制：提问后群主 / 管理员发过言；该用户会话处于人工接待；该用户会话在提问后已有机器人或人工回复（主流程已答）。</li>
 <li>S-05 闸 2 分诊（30 秒超时，失败按静默处理）。结合群背景和启用技能目录，仅输出 <code>{"answer": true|false}</code>。明确的产品求助、能提供排查指引的故障反馈可放行。闲聊、群友对话、已有解答、纯抱怨、等待和意图不明时静默。</li>
 <li>S-06 闸 3 主动模式推理：判断和回答共用一份群背景，保留到判断时刻为止的同群消息，并排除该用户本次参与聚合的候选记录。群背景上限为 30 分钟、<code>min(agent.historyLimit, 10)</code> 条、每条正文 200 个 Unicode 字符，JSON 至多 1500 个字符。<code>agent.historyLimit</code> 为 0 时，主动判断和回答只使用本次候选问题，不读取群背景。模型按需使用只读工具，依据充分时解答，缺少排查信息时可引导用户补充。无有效帮助或无需介入时输出 <code>__NO_ANSWER__</code>。</li>
-<li>S-07 补位：建 / 取该用户会话，把问题各条以 <code>in</code> 落库（代表消息带平台消息 ID），回复以 <code>out</code> 落库并发送（拆条规则同 FA-DD-004），记 <code>proactive_replies</code>。用量记 <code>llm_calls.purpose = proactive</code>。</li>
+<li>S-07 发送前再次检查管理员发言、人工接待、上下文重置和已有回复。若已有人介入或推理期间技能及客服配置快照发生变化，放弃本轮回复。通过检查后建 / 取该用户会话，把问题各条以 <code>in</code> 落库（各条保留平台消息 ID），回复以 <code>out</code> 落库并发送（拆条规则同 FA-DD-004），记 <code>proactive_replies</code>。用量记 <code>llm_calls.purpose = proactive</code>。</li>
 <li>S-08 单群单轮最多补位 <code>maxPerScan</code> 人：达到上限时游标不前进，剩余的人下一轮处理（已答的人被闸 1 挡住）；未达上限则游标推进到 until。任一步数据库错误 → 游标不前进，下轮重试。</li>
 </ol>
 <h3>4.3 主动回复页（F-03）</h3>

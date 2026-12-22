@@ -116,7 +116,7 @@ func (o *Orchestrator) proactiveChat(ctx context.Context, cfg settings.All, chat
 			capped = true
 			break
 		}
-		answered, err := o.proactiveOne(ctx, cfg, chat, byUser[uid], now)
+		answered, err := o.proactiveOne(ctx, cfg, chat, byUser[uid])
 		if err != nil {
 			return err // 游标不前进，下一轮重试
 		}
@@ -130,23 +130,27 @@ func (o *Orchestrator) proactiveChat(ctx context.Context, cfg settings.All, chat
 	return o.st.SetCursor(ctx, key, until)
 }
 
-// proactiveOne 对一个人的问题过三道闸；answered=true 表示已补位。
-func (o *Orchestrator) proactiveOne(ctx context.Context, cfg settings.All, chat store.ChatRef, q *pendingQuestion, now time.Time) (bool, error) {
+// proactiveBlocked 在分诊前和发送前复查，避免推理期间已有客服介入。
+func (o *Orchestrator) proactiveBlocked(ctx context.Context, chat store.ChatRef, q *pendingQuestion) (store.Conversation, bool, error) {
 	askedAt := q.last.CreatedAt
-	// 闸 1：抑制
-	if staff, err := o.st.HasStaffMessageBetween(ctx, chat, askedAt, now); err != nil || staff {
-		return false, err
+	if staff, err := o.st.HasStaffMessageBetween(ctx, chat, askedAt, time.Now()); err != nil || staff {
+		return store.Conversation{}, true, err
 	}
 	conv, err := o.st.ConversationByKey(ctx, chat.Channel, chat.ChatID, q.userID)
-	switch {
-	case err == nil:
-		if conv.Status == store.ConvHandoff {
-			return false, nil
-		}
-		if replied, err := o.st.RepliedSince(ctx, conv.ID, askedAt); err != nil || replied {
-			return false, err
-		}
-	case !errors.Is(err, store.ErrNotFound):
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Conversation{}, false, nil
+	}
+	if err != nil || conv.Status == store.ConvHandoff || (conv.ContextSince.After(conv.CreatedAt) && conv.ContextSince.After(askedAt)) {
+		return conv, true, err
+	}
+	replied, err := o.st.RepliedSince(ctx, conv.ID, askedAt)
+	return conv, replied, err
+}
+
+// proactiveOne 对一个人的问题过三道闸；answered=true 表示已补位。
+func (o *Orchestrator) proactiveOne(ctx context.Context, cfg settings.All, chat store.ChatRef, q *pendingQuestion) (bool, error) {
+	conv, blocked, err := o.proactiveBlocked(ctx, chat, q)
+	if err != nil || blocked {
 		return false, err
 	}
 
@@ -190,6 +194,14 @@ func (o *Orchestrator) proactiveOne(ctx context.Context, cfg settings.All, chat 
 	}
 	answer := strings.TrimSpace(res.Reply)
 	if answer == "" || strings.Contains(answer, NoAnswer) {
+		return false, nil
+	}
+
+	if _, blocked, err := o.proactiveBlocked(ctx, chat, q); err != nil || blocked {
+		return false, err
+	}
+	if _, current := o.snapshot(); current != brain {
+		// 技能或客服配置在推理期间发生了变化，放弃旧快照生成的主动消息。
 		return false, nil
 	}
 
