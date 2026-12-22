@@ -31,6 +31,8 @@
 <tr><td>0.4</td><td>2026-10-24</td><td>Outbound 以 <code>Format</code> 取代 Markdown 开关；回复用精简 Markdown 由渠道渲染（4.6）：QQ 群聊 / 单聊发 Markdown 消息（被拒改发纯文本），Telegram 用 parse_mode=HTML（解析失败改发纯文本）；新增 <code>Outbound.Quote</code>：拆条回复的第一条以引用样式展示（QQ 群聊 / 单聊带 <code>message_reference</code>，取入站事件 <code>message_scene.ext</code> 的 msg_idx）</td></tr>
 <tr><td>0.5</td><td>2026-10-25</td><td>Inbound 新增 <code>Images</code>（图片下载入口，每条最多 4 张）：QQ 取 attachments 里的图片，TG 取 photo / image document（含被引用消息）；TG 只发图不带文字的消息不再丢弃，图片说明里的 @ 改按 <code>caption_entities</code> 判定；QQ 群成员事件订阅条件纳入按群设置（FA-DD-008 4.6）</td></tr>
 <tr><td>0.6</td><td>2026-11-05</td><td>新增 <code>Moderator</code> 契约（删消息 / 禁言 / 封禁 / 解除）；Inbound 新增治理特征 <code>Links / MentionsUser / ForwardFrom</code>，<code>JoinRequest.NeedsAnswer</code>；TG 订阅 <code>chat_join_request</code>（入群申请）与 <code>chat_member</code>（入群去重）、实现 <code>JoinReviewer</code> 与 <code>Moderator</code>、刷新管理员时自检机器人权限；TG 关闭「响应私聊」时私聊仍上报（Mentioned=false），供入群私聊验证使用</td></tr>
+<tr><td>0.7</td><td>2026-12-18</td><td>识别 QQ 全体提醒，在群时间线合并重投状态</td></tr>
+<tr><td>0.8</td><td>2026-12-22</td><td>QQ 适配器按当条事件判断是否明确点名机器人</td></tr>
 </tbody>
 </table>
 <hr>
@@ -161,8 +163,9 @@
 </tbody>
 </table>
 <ul>
-<li>正文：剥掉 <code>&lt;@!?ID&gt;</code>（频道 <code>&lt;@!数字&gt;</code>、全量群消息 <code>&lt;@member_openid&gt;</code> / <code>&lt;@all&gt;</code>）并 trim。<code>Mentioned</code>：@ 事件与单聊恒 true；<code>GROUP_MESSAGE_CREATE</code> 看 <code>mentions[]</code> 中 <code>is_you</code>，或 <code>bot=true</code> 且 ID 等于 READY 下发的机器人 ID。<code>author.bot=true</code>（机器人自己 / 其他机器人）丢弃。</li>
-<li>全量模式下同一条 @ 消息可能以两种事件各推一次，由入站唯一索引（FA-DD-006 4.1）去重。</li>
+<li>正文：剥掉 <code>&lt;@!?ID&gt;</code>（频道 <code>&lt;@!数字&gt;</code>、全量群消息 <code>&lt;@member_openid&gt;</code> / <code>&lt;@all&gt;</code>）并 trim。<code>Mentioned</code>：普通 @ 事件与单聊默认 true；<code>GROUP_MESSAGE_CREATE</code> 看 <code>mentions[]</code> 中 <code>is_you</code>，或 <code>bot=true</code> 且 ID 等于 READY 下发的机器人 ID。<code>author.bot=true</code>（机器人自己 / 其他机器人）丢弃。</li>
+<li>清理原始正文前识别 QQ 全体提醒（<code>mention_everyone</code>、<code>mentions</code> 的全体标记、<code>&lt;@all&gt;</code> 或 <code>&lt;qqbot-at-everyone /&gt;</code>）。群聊和频道事件中，识别到全体提醒时 <code>Mentioned=false</code>，同时点名机器人时也按未点名处理。私聊和频道私信按原规则处理。</li>
+<li>全量模式下同一条消息可能以两种事件各推一次。适配器独立判断每次投递，群时间线按平台消息 ID 去重。</li>
 <li>图片：消息事件 <code>attachments[]</code> 中 <code>content_type</code> 为 image/*（或为空但文件名是图片扩展名）的附件转为 <code>Images</code>；附件地址不带协议头时补 <code>https://</code>（<code>//</code> 开头补 <code>https:</code>）。只发图片的消息 <code>content</code> 为空格，<code>Text</code> 为空。语音、视频、文件附件不处理。</li>
 <li><code>atUser=true</code> 且为群聊时，拆条后的第一条正文前加 <code>&lt;qqbot-at-user id="{member_openid}" /&gt;</code>（官方「文本交互」文档的格式；2026-10-24 实测主动消息里显示为原文，缺省关闭）。</li>
 <li><code>ReviewJoin</code>：<code>POST /v2/groups/{group}/approval_join_request/{member}</code> <code>{op: approve|decline, join_request_id, reject_reason}</code>（机器人需是群管理员，60 QPM）。</li>
