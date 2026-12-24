@@ -1,6 +1,6 @@
 "use client"
 
-// 知识库批量导入：多选 .md / .txt / .zip，或直接选文件夹（保留子目录结构）。
+// 知识库批量导入：多选文本文件和 .zip，或直接选文件夹（保留子目录结构）。
 // 文件所在子目录 → 文档目录，文件名去扩展名 → 标题；zip 在服务端展开后按同样规则处理。
 import { FileArchiveIcon, FileTextIcon, FolderOpenIcon, UploadIcon } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -15,7 +15,7 @@ import type { KBImportResult } from "@/lib/types"
 import { useDelayedPending } from "@/lib/use-delayed-pending"
 import { cn } from "@/lib/utils"
 
-const TEXT_EXT = /\.(md|markdown|txt)$/i
+const TEXT_EXT = /\.(md|mdx|markdown|txt)$/i
 const ZIP_EXT = /\.zip$/i
 const MAX_BYTES = 50 << 20
 
@@ -130,7 +130,7 @@ function ImportBody({ onOpenChange, folders, defaultPrefix, onDone }: Props) {
       <DialogHeader>
         <DialogTitle>批量导入</DialogTitle>
         <DialogDescription>
-          支持 .md / .markdown / .txt 与 .zip。选文件夹时保留子目录结构：子目录成为文档目录，文件名成为标题。
+          支持 .md / .mdx / .markdown / .txt 与 .zip。MDX 按原文导入。选文件夹时保留子目录结构：子目录成为文档目录，文件名成为标题。
         </DialogDescription>
       </DialogHeader>
 
@@ -153,7 +153,7 @@ function ImportBody({ onOpenChange, folders, defaultPrefix, onDone }: Props) {
             ref={fileRef}
             type="file"
             multiple
-            accept=".md,.markdown,.txt,.zip"
+            accept=".md,.mdx,.markdown,.txt,.zip"
             className="hidden"
             onChange={(e) => {
               add(e.target.files)

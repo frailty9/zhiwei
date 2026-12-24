@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -160,7 +161,11 @@ func (s *Server) renameKBFolder(c *gin.Context) {
 // ── 批量导入 ──
 
 // importExts 可导入的文本格式；.zip 会展开后按同样规则挑文件。
-var importExts = map[string]bool{".md": true, ".markdown": true, ".txt": true}
+var importExts = []string{".md", ".mdx", ".markdown", ".txt"}
+
+func isKBTextFile(name string) bool {
+	return slices.Contains(importExts, strings.ToLower(path.Ext(name)))
+}
 
 type ignoredFile struct {
 	Name   string `json:"name"`
@@ -188,14 +193,13 @@ func (s *Server) importKB(c *gin.Context) {
 	)
 	add := func(rel string, data []byte) {
 		rel = strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(rel, "\\", "/")), "/")
-		ext := strings.ToLower(path.Ext(rel))
 		for _, seg := range strings.Split(rel, "/") {
 			if strings.HasPrefix(seg, ".") || seg == "__MACOSX" {
 				return // 隐藏文件与 macOS 打包残留，静默跳过
 			}
 		}
-		if !importExts[ext] {
-			ignored = append(ignored, ignoredFile{rel, "不支持的格式（只导入 .md / .markdown / .txt）"})
+		if !isKBTextFile(rel) {
+			ignored = append(ignored, ignoredFile{rel, "不支持的格式（只导入 " + strings.Join(importExts, " / ") + "）"})
 			return
 		}
 		content, ok := decodeText(data)

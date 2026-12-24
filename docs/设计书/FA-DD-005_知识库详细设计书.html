@@ -16,7 +16,7 @@
 <tbody>
 <tr><td>文档编号</td><td>FA-DD-005</td></tr>
 <tr><td>文档名称</td><td>知识库（目录 + 批量导入 + 切块 + 关键词 / 向量混合检索）详细设计书</td></tr>
-<tr><td>版本</td><td>0.3</td></tr>
+<tr><td>版本</td><td>0.4</td></tr>
 <tr><td>作成日</td><td>2026-10-23</td></tr>
 <tr><td>对应实现</td><td><code>server/internal/kb/kb.go</code>、<code>server/internal/embed/embed.go</code>、<code>server/internal/store/kb.go</code>、<code>server/internal/httpapi/kb.go</code>、<code>web/src/app/admin/kb/page.tsx</code>、<code>web/src/components/kb-import.tsx</code>、<code>docker-compose.yml</code>（embed 服务）、测试 <code>kb_test.go</code> / <code>index_db_test.go</code> / <code>store_db_test.go</code> / <code>httpapi/kb_test.go</code></td></tr>
 </tbody>
@@ -28,6 +28,7 @@
 <tr><td>0.1</td><td>2026-10-23</td><td>初版实装：PG 存文档 + 进程内 BM25</td></tr>
 <tr><td>0.2</td><td>2026-10-24</td><td>索引纳入反思沉淀条目；新增 Jaccard / NearlySame 文本相似度（沉淀判重）</td></tr>
 <tr><td>0.3</td><td>2026-10-24</td><td>文档目录（多级路径）与目录改名 / 移动；批量导入（多文件、文件夹、zip，UTF-8 / GBK）；向量检索：外部嵌入服务（缺省 TEI + bge-small-zh-v1.5，docker-compose 的 embed 服务）+ 向量存 PG <code>REAL[]</code> + 进程内余弦，与 BM25 按 RRF 融合；后台向量化任务；新增设置分区 embedding</td></tr>
+<tr><td>0.4</td><td>2026-12-24</td><td>多文件、文件夹和 ZIP 批量导入支持 MDX 原文，沿用同目录同标题的覆盖与跳过规则。</td></tr>
 </tbody>
 </table>
 <hr>
@@ -111,7 +112,7 @@
 <ol>
 <li>I-01 请求：multipart 字段 <code>files</code>（可多个）、<code>paths</code>（与 files 一一对应的相对路径；浏览器选文件夹时为 <code>webkitRelativePath</code>，因 Go 解析 multipart 文件名会去掉目录）、<code>prefix</code>（导入到哪个目录下）、<code>mode</code>（<code>overwrite</code> 缺省 / <code>skip</code>）。请求体上限 50MB。</li>
 <li>I-02 <code>.zip</code> 在服务端展开（不落盘），条目按同样规则处理。zip 文件名合法 UTF-8 原样使用，否则按 GBK 解码（Windows 资源管理器打的包）。</li>
-<li>I-03 逐个文件：路径段以 <code>.</code> 开头或为 <code>__MACOSX</code> 的静默跳过；只收 <code>.md / .markdown / .txt</code>；正文去 UTF-8 BOM，不是 UTF-8 时按 GBK 再试（解出替换符视为失败）。</li>
+<li>I-03 逐个文件：路径段以 <code>.</code> 开头或为 <code>__MACOSX</code> 的静默跳过；只收 <code>.md / .mdx / .markdown / .txt</code>，扩展名不区分大小写；正文去 UTF-8 BOM，不是 UTF-8 时按 GBK 再试（解出替换符视为失败）。MDX 沿用 Markdown 切块规则，原文保留 frontmatter、import、export 和 JSX，不编译或执行。</li>
 <li>I-04 文件所在子目录拼在 prefix 后成为文档目录，文件名去扩展名成为标题；同一批里目录 + 标题重复的，后出现的为准。</li>
 <li>I-05 单事务写入：同目录同标题已存在时，overwrite 覆盖正文（保留启用状态）、skip 跳过；否则新建（启用）。</li>
 <li>I-06 重建索引并唤醒向量化。未导入的文件与原因在 <code>ignored</code> 里返回，前端列表展示。</li>
@@ -162,7 +163,7 @@
 <tr><td>kb_documents.id</td><td>BIGSERIAL PK</td><td></td></tr>
 <tr><td>kb_documents.path</td><td>TEXT DEFAULT ''</td><td>目录，索引 (path, title)</td></tr>
 <tr><td>kb_documents.title</td><td>VARCHAR(255)</td><td>接口限 200 字</td></tr>
-<tr><td>kb_documents.content</td><td>TEXT</td><td>Markdown 原文</td></tr>
+<tr><td>kb_documents.content</td><td>TEXT</td><td>文档原文（含 Markdown、MDX 和纯文本）</td></tr>
 <tr><td>kb_documents.enabled</td><td>BOOLEAN DEFAULT true</td><td></td></tr>
 <tr><td>kb_documents.created_at / updated_at</td><td>TIMESTAMPTZ</td><td></td></tr>
 <tr><td>kb_chunks.id</td><td>BIGSERIAL PK</td><td></td></tr>
@@ -195,7 +196,7 @@
 <tr><td>404</td><td>记录不存在</td></tr>
 </tbody>
 </table>
-<p>导入时单个文件的 ignored 原因：不支持的格式（只导入 .md / .markdown / .txt）、无法识别的文本编码（请存为 UTF-8）、空文件、单篇文档不超过 2MB、标题 / 路径超长、读取失败、解压失败、不是有效的 zip 压缩包。</p>
+<p>导入时单个文件的 ignored 原因：不支持的格式（只导入 .md / .mdx / .markdown / .txt）、无法识别的文本编码（请存为 UTF-8）、空文件、单篇文档不超过 2MB、标题 / 路径超长、读取失败、解压失败、不是有效的 zip 压缩包。</p>
 
 <h2>7. 配置项</h2>
 <table>

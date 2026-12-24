@@ -6,6 +6,19 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
+func TestIsKBTextFile(t *testing.T) {
+	for _, name := range []string{"介绍.mdx", "docs/Guide.MDX", "v2/setup.MdX", "旧文档.md", "old.markdown", "notes.txt"} {
+		if !isKBTextFile(name) {
+			t.Errorf("应作为文本导入：%s", name)
+		}
+	}
+	for _, name := range []string{"docs.mdx/index.js", "guide.mdx.exe", "example.jsx", "README", "archive.zip"} {
+		if isKBTextFile(name) {
+			t.Errorf("不应作为文本导入：%s", name)
+		}
+	}
+}
+
 func TestDecodeText(t *testing.T) {
 	gbk, _ := simplifiedchinese.GBK.NewEncoder().String("充值方法：控制台")
 	for in, want := range map[string]string{
