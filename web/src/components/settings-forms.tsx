@@ -255,7 +255,7 @@ export function AgentForm({ value, onChange }: FormProps<AgentSettings>) {
         <Textarea id="agent-extra" rows={6} value={value.extraPrompt} onChange={(e) => set({ extraPrompt: e.target.value })} placeholder="例如：退款统一引导用户提交工单，不承诺到账时间。" />
       </Field>
       <div className="grid gap-5 sm:grid-cols-3">
-        <Field label="历史消息条数" hint="0 = 不带历史">
+        <Field label="历史消息条数" hint="个人历史按此值读取，群聊背景另取最多 10 条且受此值限制。设为 0 时两者都关闭。">
           <NumberInput value={value.historyLimit} onChange={(n) => set({ historyLimit: n })} />
         </Field>
         <Field label="空闲重置（分钟）" hint="隔多久算新对话；0 不重置">

@@ -158,7 +158,7 @@ func imageRejected(err error) bool {
 	return false
 }
 
-// imageNote 本轮图片的说明，放在客户原文块的开头。
+// imageNote 本轮图片的说明，放在客户原文块中。
 func imageNote(seen, total int) string {
 	switch {
 	case total == 0:

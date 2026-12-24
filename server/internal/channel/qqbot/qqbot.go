@@ -367,12 +367,13 @@ func (a *Adapter) ServeWebhook(w http.ResponseWriter, r *http.Request) {
 // ── 事件解析 ──
 
 type msgEvent struct {
-	ID          string `json:"id"`
-	Content     string `json:"content"`
-	GroupOpenID string `json:"group_openid"`
-	ChannelID   string `json:"channel_id"`
-	GuildID     string `json:"guild_id"`
-	Author      struct {
+	ID              string `json:"id"`
+	Content         string `json:"content"`
+	MentionEveryone bool   `json:"mention_everyone"`
+	GroupOpenID     string `json:"group_openid"`
+	ChannelID       string `json:"channel_id"`
+	GuildID         string `json:"guild_id"`
+	Author          struct {
 		ID           string `json:"id"`
 		UserOpenID   string `json:"user_openid"`
 		MemberOpenID string `json:"member_openid"`
@@ -384,6 +385,7 @@ type msgEvent struct {
 		ID           string `json:"id"`
 		MemberOpenID string `json:"member_openid"`
 		IsYou        bool   `json:"is_you"`
+		Scope        string `json:"scope"`
 		Bot          bool   `json:"bot"`
 	} `json:"mentions"`
 	MessageReference struct {
@@ -415,8 +417,28 @@ func (ev *msgEvent) msgIdx() string {
 // GROUP_AT_MESSAGE_CREATE 平台已剥掉 @机器人 只留前导空格。
 var mentionTag = regexp.MustCompile(`<@!?[0-9A-Za-z_-]+>`)
 
-// mentionsMe 全量群消息是否 @ 了本机器人：优先看 is_you，其次比对 READY 下发的机器人 ID。
-func (a *Adapter) mentionsMe(ev *msgEvent) bool {
+var mentionAllTag = regexp.MustCompile(`(?i)<@all>|<qqbot-at-everyone\s*/>`)
+
+func (ev *msgEvent) mentionsAll() bool {
+	if ev.MentionEveryone || mentionAllTag.MatchString(ev.Content) {
+		return true
+	}
+	for _, m := range ev.Mentions {
+		if m.Scope == "all" || m.ID == "all" || m.MemberOpenID == "all" {
+			return true
+		}
+	}
+	return false
+}
+
+// mentionsMe 判断群或频道消息是否明确点名机器人。全体提醒优先于 @ 事件和 is_you。
+func (a *Adapter) mentionsMe(ev *msgEvent, atEvent bool) bool {
+	if ev.mentionsAll() {
+		return false
+	}
+	if atEvent {
+		return true
+	}
 	self, _ := a.selfID.Load().(string)
 	for _, m := range ev.Mentions {
 		if m.IsYou || (self != "" && m.Bot && (m.ID == self || m.MemberOpenID == self)) {
@@ -444,8 +466,7 @@ func (a *Adapter) dispatch(t string, d json.RawMessage) {
 	in := channel.Inbound{
 		Channel:   channel.QQBot,
 		MessageID: ev.ID,
-		Text:      strings.TrimSpace(mentionTag.ReplaceAllString(ev.Content, "")),
-		Mentioned: true, // @ 事件与单聊天然面向机器人；全量群消息在下面单独判断
+		Mentioned: true, // 单聊与频道私信天然面向机器人
 		Images:    ev.images(),
 	}
 	switch t {
@@ -460,7 +481,6 @@ func (a *Adapter) dispatch(t string, d json.RawMessage) {
 			return
 		}
 		in.ChatType, in.ChatID, in.ChatTitle = channel.ChatGroup, ev.GroupOpenID, a.groupTitle(ev.GroupOpenID)
-		in.Mentioned = a.mentionsMe(&ev)
 	case "C2C_MESSAGE_CREATE":
 		if !a.cfg.C2C {
 			return
@@ -473,6 +493,12 @@ func (a *Adapter) dispatch(t string, d json.RawMessage) {
 	default:
 		return
 	}
+	content := ev.Content
+	if in.ChatType == channel.ChatGroup || in.ChatType == channel.ChatGuild {
+		in.Mentioned = a.mentionsMe(&ev, t != "GROUP_MESSAGE_CREATE")
+		content = mentionAllTag.ReplaceAllString(content, "")
+	}
+	in.Text = strings.TrimSpace(mentionTag.ReplaceAllString(content, ""))
 	// 用户 ID 统一取 author.id：实测同一机器人下，同一个人群聊的 member_openid 与单聊的 user_openid
 	// 都等于 author.id（2026-10-24），据此可把一个人的群聊 / 单聊会话关联起来
 	in.SenderID = firstNonEmpty(ev.Author.ID, ev.Author.MemberOpenID, ev.Author.UserOpenID)

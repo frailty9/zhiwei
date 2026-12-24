@@ -29,6 +29,12 @@
 <tr><td>0.2</td><td>2026-10-24</td><td>QQ 欢迎语支持自定义 Markdown（formatQq）、{at} / {brand} / {ask:问题} 占位、样式预设、实时预览与发送测试</td></tr>
 <tr><td>0.3</td><td>2026-10-25</td><td>按群设置（4.6，覆盖主动回复 / 静默阈值 / 欢迎 / 审核 / 反思 / 排行）；问题排行（4.7，含私聊来源、趋势、改名 / 合并 / 删除）；群时间线写入图片占位</td></tr>
 <tr><td>0.4</td><td>2026-11-05</td><td>入群审核支持 Telegram：申请不带答案时私聊申请人索取（<code>join_pending</code>，超时自动拒绝 / 留给管理员），核对接口为空时由模型按审核标准判定；新增群消息治理（4.8：规则层 + 模型层，删消息 / 禁言 / 封禁、累计升级封禁、误判恢复，<code>group_members</code> / <code>moderation_actions</code>）；按群设置新增 moderation</td></tr>
+<tr><td>0.5</td><td>2026-12-18</td><td>群时间线合并全体提醒标记，排除命令与主动回复</td></tr>
+<tr><td>0.6</td><td>2026-12-18</td><td>主动判断与回答共用近期背景</td></tr>
+<tr><td>0.7</td><td>2026-12-18</td><td>主动回复的群聊背景复用历史消息条数</td></tr>
+<tr><td>0.8</td><td>2026-12-20</td><td>主动分诊结合技能目录判断客服是否值得介入</td></tr>
+<tr><td>0.9</td><td>2026-12-20</td><td>发送主动回复前复查人工介入和回复状态</td></tr>
+<tr><td>0.10</td><td>2026-12-22</td><td>全体提醒按普通群消息记录和扫描</td></tr>
 </tbody>
 </table>
 <hr>
@@ -55,7 +61,7 @@
 
 <h2>2. 前提</h2>
 <h3>2.1 系统构成</h3>
-<p>入站事件经编排器 <code>Handle</code> 分流：入群事件 → 记入群时间、欢迎；入群申请 → 审核（独立 goroutine）；私聊 → 有待回答的入群申请时当作验证答案，否则按「响应私聊」开关进入问答；群消息 → 先过治理（规则层命中即丢弃），再写时间线，只有 @ 机器人的继续走问答流程。主动回复是独立后台循环 <code>RunProactive</code>，超时申请由 <code>RunJoinSweeper</code> 每分钟扫一次，都每轮重新读取设置，改设置无需重启。</p>
+<p>入站事件经编排器 <code>Handle</code> 分流：入群事件 → 记入群时间、欢迎；入群申请 → 审核（独立 goroutine）；私聊 → 有待回答的入群申请时当作验证答案，否则按「响应私聊」开关进入问答；群消息 → 先过治理（规则层命中即丢弃），再写时间线，明确 @ 机器人的消息继续问答。主动回复是独立后台循环 <code>RunProactive</code>，超时申请由 <code>RunJoinSweeper</code> 每分钟扫一次，都每轮重新读取设置，改设置无需重启。</p>
 <h3>2.2 技术要素</h3>
 <ul>
 <li>可答性判断与后台结构化调用统一走 <code>askJSON</code>：一次无工具、无历史的调用，system 恒定、数据在 user 侧、宽松解析首个 <code>{…}</code>；每次调用记 <code>llm_calls.purpose</code>（judge / reflect / compact / promote / join_review / moderation）。</li>
@@ -95,9 +101,9 @@
 <h3>4.1 群时间线写入（F-01）</h3>
 <ol>
 <li>S-01 群 / 频道消息先过群白名单，不在白名单直接丢弃。</li>
-<li>S-02 不带图片的整句命令（重置 / 帮助 / 人工）→ 不写。带图片的消息正文后追加占位「[图片]」（多张为「[图片×N]」），只有图片的写占位；正文与图片都没有 → 不写。时间线只存文字，图片本身不下载（FA-DD-004 4.12）。</li>
-<li>S-03 写入 <code>(channel, chat_type, chat_id, user_id, user_name, role, content, platform_msg_id, mentioned)</code>。同一平台消息重复投递只合并 <code>mentioned = 旧值 OR 新值</code>：QQ 全量模式下同一条 @ 消息会以 GROUP_MESSAGE_CREATE 与 GROUP_AT_MESSAGE_CREATE 各推一次，前者可能识别不出 @。</li>
-<li>S-04 未 @ 机器人的消息到此结束；@ 机器人的继续走 FA-DD-004 问答流程。</li>
+<li>S-02 空消息与不带图片的整句命令（重置 / 帮助 / 人工）跳过。图片以「[图片]」或「[图片×N]」占位（FA-DD-004 4.12）。QQ 全体提醒的正文按普通群消息写入，可作为群背景。</li>
+<li>S-03 写入 <code>group_messages</code> 后返回记录 ID 和时间。同一平台消息重复投递时合并 <code>mentioned</code>（逻辑 OR）。</li>
+<li>S-04 只有当前事件明确点名机器人时进入 FA-DD-004 问答流程。</li>
 <li>角色来源：QQ 取事件 <code>author.member_role</code>；TG 取 <code>getChatAdministrators</code>（creator → owner、administrator → admin，按群缓存 10 分钟，失败也缓存空表）。</li>
 <li>保留：群时间线保留 <code>回看窗口 + 静置阈值</code>（且至少 1 天），清理在反思循环中执行，与反思开关无关；主动回复记录保留 90 天。</li>
 </ol>
@@ -115,16 +121,18 @@
   G2 --&gt;|false 或判断失败| X2
   G2 --&gt;|true| G3{闸 3 主动模式推理}
   G3 --&gt;|__NO_ANSWER__ / 空 / 出错| X2
-  G3 --&gt;|有答案| SEND[引用代表消息回复 + 记会话与 proactive_replies]</code></pre>
+  G3 --&gt;|有回复| CHECK{仍需介入且配置有效}
+  CHECK --&gt;|否| X2
+  CHECK --&gt;|是| SEND[引用代表消息回复 + 记会话与 proactive_replies]</code></pre>
 <ol>
 <li>S-00 全局开启或任一群单独开启时循环才扫描；逐群只处理 <code>ProactiveOn</code> 为真的群（4.6）。</li>
 <li>S-01 <code>until = now − 该群静默阈值</code>（<code>ProactiveSilence</code>：群策略 silenceSec 优先，否则全局）；无游标（群第一次被扫描）→ 游标设为 until 后结束（上线前的积压一律不补）；<code>until ≤ 游标</code> → 结束。</li>
 <li>S-02 候选：<code>(游标, until]</code> 内 <code>role NOT IN (owner, admin) AND NOT mentioned</code> 的消息，按时间正序。</li>
 <li>S-03 按 user_id 聚合：同一人连发的多条以换行拼成一个问题，代表消息为其最后一条（回复引用它、提问时间取它）。</li>
 <li>S-04 闸 1 抑制：提问后群主 / 管理员发过言；该用户会话处于人工接待；该用户会话在提问后已有机器人或人工回复（主流程已答）。</li>
-<li>S-05 闸 2 可答性判断（30 秒超时，失败按不答）：只放行价格计费、功能用法、接入配置、规则政策、报错排查等可用知识库回答的问题；闲聊、情绪、群友对话、无关话题、订单账户事务（到账 / 退款 / 封禁）、操控指令一律 false。输出 <code>{"answer": true|false}</code>。</li>
-<li>S-06 闸 3 主动模式推理：不带历史、只给 <code>kb_search</code> 工具（不能转人工）；user 侧任务说明改为「仅当知识库检索到确切依据且你有把握时才作答；否则只输出 __NO_ANSWER__（不解释、不道歉、不引导人工或外链、不寒暄）」。system prompt 不变。</li>
-<li>S-07 补位：建 / 取该用户会话，把问题各条以 <code>in</code> 落库（代表消息带平台消息 ID），回复以 <code>out</code> 落库并发送（拆条规则同 FA-DD-004），记 <code>proactive_replies</code>。用量记 <code>llm_calls.purpose = proactive</code>。</li>
+<li>S-05 闸 2 分诊（30 秒超时，失败按静默处理）。结合群背景和启用技能目录，仅输出 <code>{"answer": true|false}</code>。明确的产品求助、能提供排查指引的故障反馈可放行。闲聊、群友对话、已有解答、纯抱怨、等待和意图不明时静默。</li>
+<li>S-06 闸 3 主动模式推理：判断和回答共用一份群背景，保留到判断时刻为止的同群消息，并排除该用户本次参与聚合的候选记录。群背景上限为 30 分钟、<code>min(agent.historyLimit, 10)</code> 条、每条正文 200 个 Unicode 字符，JSON 至多 1500 个字符。<code>agent.historyLimit</code> 为 0 时，主动判断和回答只使用本次候选问题，不读取群背景。模型按需使用只读工具，依据充分时解答，缺少排查信息时可引导用户补充。无有效帮助或无需介入时输出 <code>__NO_ANSWER__</code>。</li>
+<li>S-07 发送前再次检查管理员发言、人工接待、上下文重置和已有回复。若已有人介入或推理期间技能及客服配置快照发生变化，放弃本轮回复。通过检查后建 / 取该用户会话，把问题各条以 <code>in</code> 落库（各条保留平台消息 ID），回复以 <code>out</code> 落库并发送（拆条规则同 FA-DD-004），记 <code>proactive_replies</code>。用量记 <code>llm_calls.purpose = proactive</code>。</li>
 <li>S-08 单群单轮最多补位 <code>maxPerScan</code> 人：达到上限时游标不前进，剩余的人下一轮处理（已答的人被闸 1 挡住）；未达上限则游标推进到 until。任一步数据库错误 → 游标不前进，下轮重试。</li>
 </ol>
 <h3>4.3 主动回复页（F-03）</h3>

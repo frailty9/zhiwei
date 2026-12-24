@@ -314,3 +314,33 @@ func TestImageAttachments(t *testing.T) {
 		t.Fatalf("应只取 2 张图片：%+v", got)
 	}
 }
+
+func TestGroupMentionAll(t *testing.T) {
+	for _, event := range []string{"GROUP_MESSAGE_CREATE", "GROUP_AT_MESSAGE_CREATE", "AT_MESSAGE_CREATE"} {
+		t.Run(event, func(t *testing.T) {
+			var got []channel.Inbound
+			a := newTestAdapter(&got)
+			a.cfg.GroupAll = true
+			for _, tc := range []struct {
+				fields    string
+				text      string
+				mentioned bool
+			}{
+				{`"content":"公告","mention_everyone":true,"mentions":[{"is_you":true}]`, "公告", false},
+				{`"content":"公告","mentions":[{"scope":"all"},{"is_you":true}]`, "公告", false},
+				{`"content":"公告","mentions":[{"id":"all","is_you":true}]`, "公告", false},
+				{`"content":"公告","mentions":[{"member_openid":"all"},{"is_you":true}]`, "公告", false},
+				{`"content":"<@all> <@BOT> 公告","mentions":[{"is_you":true}]`, "公告", false},
+				{`"content":"<qqbot-at-everyone /> 公告","mentions":[{"is_you":true}]`, "公告", false},
+				{`"content":"怎么使用 @全体成员","mentions":[{"is_you":true}]`, "怎么使用 @全体成员", true},
+			} {
+				got = nil
+				payload := `{"id":"m","group_openid":"G1","channel_id":"C1","author":{"id":"U1","member_role":"admin"},` + tc.fields + "}"
+				a.dispatch(event, json.RawMessage(payload))
+				if len(got) != 1 || got[0].Mentioned != tc.mentioned || got[0].Text != tc.text || got[0].SenderRole != "admin" {
+					t.Fatalf("%s: %+v", tc.fields, got)
+				}
+			}
+		})
+	}
+}

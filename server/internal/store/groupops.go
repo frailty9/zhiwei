@@ -53,18 +53,73 @@ func scanGroupMessages(rows pgx.Rows) ([]GroupMessage, error) {
 	return list, rows.Err()
 }
 
-// AddGroupMessage 写入群时间线。同一平台消息重复投递只合并 mentioned：QQ 全量模式下
-// 一条 @ 消息会以 GROUP_MESSAGE_CREATE 与 GROUP_AT_MESSAGE_CREATE 各推一次，前者可能识别不出 @。
-func (s *Store) AddGroupMessage(ctx context.Context, m GroupMessage) error {
+// AddGroupMessage 写入群时间线并返回记录位置，重复投递时合并点名状态。
+func (s *Store) AddGroupMessage(ctx context.Context, m *GroupMessage) error {
 	if m.ChatType == "" {
 		m.ChatType = "group"
 	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO group_messages (channel, chat_type, chat_id, user_id, user_name, role, content, platform_msg_id, mentioned)
-		VALUES ($1, $9, $2, $3, $4, $5, $6, $7, $8)
+	return s.pool.QueryRow(ctx, `INSERT INTO group_messages
+		(channel, chat_type, chat_id, user_id, user_name, role, content, platform_msg_id, mentioned)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (channel, chat_id, platform_msg_id) WHERE platform_msg_id <> ''
-		DO UPDATE SET mentioned = group_messages.mentioned OR EXCLUDED.mentioned`,
-		m.Channel, m.ChatID, m.UserID, m.UserName, m.Role, m.Content, m.PlatformMsgID, m.Mentioned, m.ChatType)
-	return err
+		DO UPDATE SET mentioned = group_messages.mentioned OR EXCLUDED.mentioned
+		RETURNING id, created_at`,
+		m.Channel, m.ChatType, m.ChatID, m.UserID, m.UserName, m.Role, m.Content, m.PlatformMsgID, m.Mentioned).
+		Scan(&m.ID, &m.CreatedAt)
+}
+
+// GroupHistoryQuery 群背景的时间范围与已出现在本轮输入中的消息。
+type GroupHistoryQuery struct {
+	Chat                       ChatRef
+	Since, Until               time.Time
+	LastGroupID                int64
+	SkipGroupIDs, SkipReplyIDs []int64
+	SkipPlatformIDs            []string
+	Limit                      int
+}
+
+type GroupHistoryMessage struct {
+	GroupMessage
+	ReplyTo string
+}
+
+// RecentGroupHistory 读取同群的入站消息与已发送的答复，优先返回最近的完整记录。
+func (s *Store) RecentGroupHistory(ctx context.Context, q GroupHistoryQuery) ([]GroupHistoryMessage, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, user_id, user_name, role, content, mentioned, reply_to
+		FROM (
+			SELECT id, user_id, user_name, role, content, mentioned, '' AS reply_to,
+				created_at, 0 AS source
+			FROM group_messages
+			WHERE channel = $1 AND chat_type = $2 AND chat_id = $3
+				AND created_at >= $4 AND created_at <= $5
+				AND ($6::bigint = 0 OR created_at < $5 OR id < $6)
+				AND content <> ''
+				AND NOT COALESCE(id = ANY($7::bigint[]), false)
+				AND (platform_msg_id = '' OR NOT COALESCE(platform_msg_id = ANY($8::varchar[]), false))
+			UNION ALL
+			SELECT m.id, m.sender_id, m.sender_name, CASE m.direction WHEN 'human' THEN 'human' ELSE 'bot' END,
+				m.content, false, c.user_id, m.created_at, 1
+			FROM messages m JOIN conversations c ON c.id = m.conversation_id
+			WHERE c.channel = $1 AND c.chat_type = $2 AND c.chat_id = $3
+				AND m.created_at >= $4 AND m.created_at <= $5 AND m.direction IN ('out', 'human')
+				AND m.content <> ''
+				AND NOT COALESCE(m.id = ANY($9::bigint[]), false)
+		) timeline ORDER BY created_at DESC, source DESC, id DESC LIMIT $10`,
+		q.Chat.Channel, q.Chat.ChatType, q.Chat.ChatID, q.Since, q.Until,
+		q.LastGroupID, q.SkipGroupIDs, q.SkipPlatformIDs, q.SkipReplyIDs, q.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []GroupHistoryMessage
+	for rows.Next() {
+		var m GroupHistoryMessage
+		if err := rows.Scan(&m.ID, &m.UserID, &m.UserName, &m.Role, &m.Content, &m.Mentioned, &m.ReplyTo); err != nil {
+			return nil, err
+		}
+		list = append(list, m)
+	}
+	return list, rows.Err()
 }
 
 // GroupChats 时间线里出现过的全部群（扫描器按群推进）。
@@ -89,8 +144,8 @@ func (s *Store) GroupChats(ctx context.Context) ([]ChatRef, error) {
 func (s *Store) UnansweredCandidates(ctx context.Context, c ChatRef, from, until time.Time) ([]GroupMessage, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+groupMsgCols+` FROM group_messages
 		WHERE channel = $1 AND chat_id = $2 AND created_at > $3 AND created_at <= $4
-			AND role NOT IN ('owner', 'admin') AND NOT mentioned
-		ORDER BY created_at, id`, c.Channel, c.ChatID, from, until)
+			AND chat_type = $5 AND role NOT IN ('owner', 'admin') AND NOT mentioned
+		ORDER BY created_at, id`, c.Channel, c.ChatID, from, until, c.ChatType)
 	if err != nil {
 		return nil, err
 	}
@@ -101,8 +156,8 @@ func (s *Store) UnansweredCandidates(ctx context.Context, c ChatRef, from, until
 func (s *Store) HasStaffMessageBetween(ctx context.Context, c ChatRef, from, until time.Time) (bool, error) {
 	var ok bool
 	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM group_messages
-		WHERE channel = $1 AND chat_id = $2 AND created_at > $3 AND created_at <= $4 AND role IN ('owner', 'admin'))`,
-		c.Channel, c.ChatID, from, until).Scan(&ok)
+		WHERE channel = $1 AND chat_id = $2 AND created_at > $3 AND created_at <= $4 AND chat_type = $5 AND role IN ('owner', 'admin'))`,
+		c.Channel, c.ChatID, from, until, c.ChatType).Scan(&ok)
 	return ok, err
 }
 

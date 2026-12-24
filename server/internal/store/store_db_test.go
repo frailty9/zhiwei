@@ -43,7 +43,7 @@ func TestGroupTimeline(t *testing.T) {
 	chat := store.ChatRef{Channel: "qqbot", ChatType: "group", ChatID: "G1"}
 	add := func(user, role, text, msgID string, mentioned bool) {
 		t.Helper()
-		if err := st.AddGroupMessage(ctx, store.GroupMessage{Channel: "qqbot", ChatType: "group", ChatID: "G1", UserID: user,
+		if err := st.AddGroupMessage(ctx, &store.GroupMessage{Channel: "qqbot", ChatType: "group", ChatID: "G1", UserID: user,
 			Role: role, Content: text, PlatformMsgID: msgID, Mentioned: mentioned}); err != nil {
 			t.Fatal(err)
 		}
@@ -546,7 +546,7 @@ func TestJoinPendingAndModeration(t *testing.T) {
 	}
 
 	// 时间线删除
-	if err := st.AddGroupMessage(ctx, store.GroupMessage{Channel: "telegram", ChatID: "-100", UserID: "7", Content: "广告", PlatformMsgID: "m1"}); err != nil {
+	if err := st.AddGroupMessage(ctx, &store.GroupMessage{Channel: "telegram", ChatID: "-100", UserID: "7", Content: "广告", PlatformMsgID: "m1"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.DeleteGroupMessage(ctx, "telegram", "-100", "m1"); err != nil {

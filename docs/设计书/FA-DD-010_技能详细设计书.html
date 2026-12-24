@@ -27,6 +27,7 @@
 <tbody>
 <tr><td>0.1</td><td>2026-10-24</td><td>初版实装：技能上传（文件夹 / zip / 单个 .md）、列表与启停、在线编辑 SKILL.md、内置工具展示；模型经 <code>read_skill</code> 按需读取</td></tr>
 <tr><td>0.2</td><td>2026-10-24</td><td>内置工具区新增 <code>model_catalog</code>（带开关，即 <code>PUT /api/settings {modelCatalog}</code>，齿轮跳设置页「模型目录」标签）；<code>GET /api/skills</code> 的 builtin 项新增 <code>setting</code> 字段</td></tr>
+<tr><td>0.3</td><td>2026-12-20</td><td>主动分诊使用技能目录，回答模型按需读取正文</td></tr>
 </tbody>
 </table>
 <hr>
@@ -117,7 +118,7 @@
 </tbody>
 </table>
 <ul>
-<li>工具顺序：<code>kb_search, transfer_to_human, read_skill</code>；主动回复模式为 <code>kb_search, read_skill</code>（只读工具）。</li>
+<li>主动分诊只接收启用技能的名称和描述。分诊放行后，回答模型按需调用 <code>kb_search</code>、<code>model_catalog</code> 和 <code>read_skill</code> 等已启用的只读工具。</li>
 <li>每次成功定位到技能即异步 <code>use_count+1</code>、更新 <code>last_used_at</code>（体验台同样计数）。</li>
 </ul>
 <h3>4.5 后台「技能」页</h3>

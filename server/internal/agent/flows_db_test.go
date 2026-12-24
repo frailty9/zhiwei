@@ -27,6 +27,7 @@ type fakeLLM struct {
 	mu    sync.Mutex
 	reqs  []llm.Request
 	reply func(req llm.Request) string
+	tools func(req llm.Request) []llm.ToolCall
 	// fail 非 nil 且返回错误时本次调用失败（模拟上游拒收）
 	fail func(req llm.Request) error
 }
@@ -39,6 +40,11 @@ func (f *fakeLLM) Chat(_ context.Context, req llm.Request) (llm.Response, error)
 	if f.fail != nil {
 		if err := f.fail(req); err != nil {
 			return llm.Response{Usage: llm.Usage{InputTokens: 10}}, err
+		}
+	}
+	if f.tools != nil {
+		if calls := f.tools(req); len(calls) > 0 {
+			return llm.Response{ToolCalls: calls}, nil
 		}
 	}
 	return llm.Response{Content: f.reply(req), Usage: llm.Usage{InputTokens: 100, OutputTokens: 10, CacheReadTokens: 60, CacheWriteTokens: 5}}, nil
@@ -190,7 +196,7 @@ func (h *harness) groupMsg(t *testing.T, user, role, text, msgID string, at time
 func TestProactiveFlow(t *testing.T) {
 	h := newHarness(t, func(req llm.Request) string {
 		if strings.Contains(req.System, "分诊员") {
-			if strings.Contains(req.Messages[0].Content, "哈哈") {
+			if strings.Contains(req.Messages[0].Content, `"message_id":"m3"}`) {
 				return `{"answer": false}`
 			}
 			return `{"answer": true}`
@@ -246,12 +252,152 @@ func TestProactiveFlow(t *testing.T) {
 	if len(msgs) != 3 {
 		t.Fatalf("conversation should hold 2 questions + 1 reply, got %d", len(msgs))
 	}
+	judge, answer := lastUser(h.llm.reqs[0]), lastUser(h.llm.reqs[1])
+	if groupJSON(judge.Content) != groupJSON(answer.Content) || !strings.Contains(groupJSON(judge.Content), "刚问的") {
+		t.Fatalf("主动判断与作答应共享含后续发言的背景：%s / %s", judge.Content, answer.Content)
+	}
+	for _, prompt := range []string{judge.Content, answer.Content} {
+		if strings.Count(prompt, "API Key 在哪里创建") != 1 || strings.Count(prompt, "找了半天") != 1 ||
+			!strings.Contains(prompt, `"message_id":"m2"`) {
+			t.Fatalf("聚合后的问题应恰好出现一次并指向 U1 的最后一条：%s", prompt)
+		}
+	}
 	// 再扫一遍：游标已推进，不重复补位
 	if err := h.o.proactiveChat(ctx, cfg, chat); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.ad.texts()) != 1 {
 		t.Fatalf("second scan must not reply again, sent %v", h.ad.texts())
+	}
+}
+
+func TestProactiveWithSkill(t *testing.T) {
+	ctx := context.Background()
+	chat := store.ChatRef{Channel: channel.QQBot, ChatType: channel.ChatGroup, ChatID: "G1"}
+	const guide = "请提供对应的请求详情，记得遮挡密钥。"
+	const body = "优先收集脱敏后的请求详情。"
+	h := newHarness(t, func(req llm.Request) string {
+		if strings.Contains(req.System, "分诊员") {
+			return `{"answer":true}`
+		}
+		return guide
+	})
+	k := store.Skill{Name: "troubleshoot", Description: "掉线排查", Enabled: true,
+		Content: "---\nname: troubleshoot\ndescription: 掉线排查\n---\n" + body}
+	if err := h.st.SaveSkill(ctx, &k, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.o.ReloadSkills(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.llm.tools = func(req llm.Request) []llm.ToolCall {
+		if len(req.Tools) == 0 || len(req.Messages) != 1 {
+			return nil
+		}
+		return []llm.ToolCall{{ID: "read1", Name: "read_skill", Arguments: `{"name":"troubleshoot"}`}}
+	}
+	now := time.Now()
+	if err := h.st.SetCursor(ctx, proactiveCursorPrefix+chat.Key(), now.Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	h.groupMsg(t, "A", "member", "客户端已说明", "before", now.Add(-11*time.Minute))
+	h.groupMsg(t, "A", "member", "怎么老是掉线？", "m1", now.Add(-5*time.Minute))
+	if err := h.o.proactiveChat(ctx, h.cfg, chat); err != nil {
+		t.Fatal(err)
+	}
+	if sent := h.ad.texts(); len(sent) != 1 || sent[0] != guide || len(h.llm.reqs) != 3 {
+		t.Fatalf("预期分诊、读取技能、生成引导，收到 %d 次请求，发送 %v", len(h.llm.reqs), sent)
+	}
+	judge, first, final := h.llm.reqs[0], h.llm.reqs[1], h.llm.reqs[2]
+	if !strings.Contains(judge.System, "troubleshoot：掉线排查") || strings.Contains(judge.System, body) ||
+		strings.Contains(first.System, body) || toolNames(first.Tools) != "kb_search,read_skill" ||
+		!strings.Contains(lastUser(first).Content, "补充请求") ||
+		!strings.Contains(groupJSON(lastUser(first).Content), "客户端已说明") ||
+		groupJSON(lastUser(first).Content) != groupJSON(lastUser(judge).Content) {
+		t.Fatal("分诊应看到技能目录，推理应拥有全部只读工具并复用群背景")
+	}
+	if got := final.Messages[len(final.Messages)-1]; got.Role != llm.RoleTool || got.Content != body {
+		t.Fatalf("模型应实际收到所选技能正文：%+v", got)
+	}
+
+}
+
+func TestProactiveModelCanStaySilent(t *testing.T) {
+	h := newHarness(t, func(req llm.Request) string {
+		if strings.Contains(req.System, "分诊员") {
+			return `{"answer":true}`
+		}
+		return NoAnswer
+	})
+	ctx := context.Background()
+	chat := store.ChatRef{Channel: channel.QQBot, ChatType: channel.ChatGroup, ChatID: "G1"}
+	now := time.Now()
+	if err := h.st.SetCursor(ctx, proactiveCursorPrefix+chat.Key(), now.Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	h.groupMsg(t, "A", "member", "我找找", "waiting", now.Add(-5*time.Minute))
+	if err := h.o.proactiveChat(ctx, h.cfg, chat); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.llm.reqs) != 2 || len(h.ad.texts()) != 0 {
+		t.Fatal("分诊放行后，回答模型仍可选择静默")
+	}
+}
+
+func TestProactiveStaffIntervenesDuringRun(t *testing.T) {
+	var h *harness
+	h = newHarness(t, func(req llm.Request) string {
+		if strings.Contains(req.System, "分诊员") {
+			return `{"answer":true}`
+		}
+		h.groupMsg(t, "staff", "admin", "我来看一下", "staff1", time.Now())
+		return "在控制台创建令牌。"
+	})
+	ctx := context.Background()
+	chat := store.ChatRef{Channel: channel.QQBot, ChatType: channel.ChatGroup, ChatID: "G1"}
+	now := time.Now()
+	if err := h.st.SetCursor(ctx, proactiveCursorPrefix+chat.Key(), now.Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	h.groupMsg(t, "A", "member", "如何创建令牌", "q1", now.Add(-5*time.Minute))
+	if err := h.o.proactiveChat(ctx, h.cfg, chat); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.llm.reqs) != 2 || len(h.ad.texts()) > 0 {
+		t.Fatal("推理期间管理员已介入，应取消主动回复")
+	}
+}
+
+func TestProactiveWithoutHistory(t *testing.T) {
+	h := newHarness(t, func(req llm.Request) string {
+		if strings.Contains(req.System, "分诊员") {
+			return `{"answer":true}`
+		}
+		return "请在控制台创建令牌。"
+	})
+	cfg := h.cfg
+	cfg.Agent.HistoryLimit = 0
+	ctx := context.Background()
+	chat := store.ChatRef{Channel: channel.QQBot, ChatType: channel.ChatGroup, ChatID: "G1"}
+	now := time.Now()
+	h.groupMsg(t, "B", "member", "本轮以外的群发言", "context", now.Add(-3*time.Minute))
+	if err := h.st.SetCursor(ctx, proactiveCursorPrefix+chat.Key(), now.Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	h.groupMsg(t, "A", "member", "如何创建令牌", "question", now.Add(-90*time.Second))
+	cfg.Proactive.SilenceSec = 60
+
+	if err := h.o.proactiveChat(ctx, cfg, chat); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.llm.reqs) != 2 || len(h.ad.texts()) != 1 {
+		t.Fatalf("关闭历史后仍应执行主动判断和回答，实际 %d 次请求，回复 %v", len(h.llm.reqs), h.ad.texts())
+	}
+	for _, req := range h.llm.reqs {
+		raw := lastUser(req).Content
+		if groupJSON(raw) != "" || strings.Contains(raw, "本轮以外的群发言") || !strings.Contains(raw, "如何创建令牌") {
+			t.Fatalf("关闭历史后主动回复应只使用候选问题：%s", raw)
+		}
 	}
 }
 
@@ -701,5 +847,39 @@ func TestModerationFlow(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if len(h.ad.acts()) != 7 {
 		t.Fatalf("disabled moderation acted: %v", h.ad.acts())
+	}
+}
+
+func groupInbound(id, user, text string, mentioned bool) channel.Inbound {
+	return channel.Inbound{Channel: channel.QQBot, ChatType: channel.ChatGroup, ChatID: "G1",
+		SenderID: user, SenderName: user, MessageID: id, Text: text, Mentioned: mentioned}
+}
+
+func (h *harness) waitWorker(t *testing.T) {
+	t.Helper()
+	waitUntil(t, "会话队列清空", func() bool {
+		h.o.mu.Lock()
+		defer h.o.mu.Unlock()
+		return len(h.o.workers) == 0
+	})
+}
+
+func TestGroupAnnouncementContext(t *testing.T) {
+	h := newHarness(t, func(llm.Request) string { return "正常点名的答案" })
+	h.o.cfg.Agent.AckEnabled = true
+	in := groupInbound("notice", "A", "今晚维护", false)
+	in.SenderRole = channel.RoleAdmin
+	h.o.Handle(in)
+	h.waitWorker(t)
+	if len(h.llm.reqs) != 0 || len(h.ad.texts()) != 0 {
+		t.Fatalf("未点名的公告触发了回答或回执：%v", h.ad.texts())
+	}
+
+	in.MessageID, in.Text, in.Mentioned = "normal", "请问怎么使用", true
+	h.o.Handle(in)
+	h.waitWorker(t)
+	if len(h.llm.reqs) != 1 || len(h.ad.texts()) != 2 ||
+		!strings.Contains(groupJSON(lastUser(h.llm.reqs[0]).Content), "今晚维护") {
+		t.Fatalf("管理员普通点名应触发，且背景应包含公告：%v", h.ad.texts())
 	}
 }

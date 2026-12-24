@@ -65,7 +65,7 @@ type LLM struct {
 type Agent struct {
 	// ExtraPrompt 部署方追加的业务口径，拼在固定 system prompt 末尾（仍属 system，保持恒定利于缓存）
 	ExtraPrompt string `json:"extraPrompt"`
-	// HistoryLimit 喂给模型的历史消息上限（条）
+	// HistoryLimit 个人会话历史条数，群背景最多取此值与 10 的较小值；0 关闭两者。
 	HistoryLimit int `json:"historyLimit"`
 	// IdleResetMin 会话空闲超过该分钟数，下一条消息开启新上下文
 	IdleResetMin int `json:"idleResetMin"`
