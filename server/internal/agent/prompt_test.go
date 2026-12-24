@@ -39,8 +39,43 @@ func TestSplitReply(t *testing.T) {
 
 func TestSystemPromptStable(t *testing.T) {
 	b := settings.Brand{Name: "知微", Description: "客服"}
-	if systemPrompt(b, "口径", true, nil, false) != systemPrompt(b, "口径", true, nil, false) {
+	ag := settings.Agent{ExtraPrompt: "口径", ReplyMarkdown: true}
+	if systemPrompt(b, ag, nil, false) != systemPrompt(b, ag, nil, false) {
 		t.Fatal("system prompt must be deterministic for cache hits")
+	}
+}
+
+func TestPromptSections(t *testing.T) {
+	cfg := settings.Defaults()
+	cfg.Brand = settings.Brand{Name: "知微", Description: "客服。"}
+	cfg.Catalog.Enabled = true
+	cfg.Agent.ExtraPrompt = "保留旧口径"
+	skills := []skill.Skill{{Name: "pricing", Description: "价格说明", Body: "技能正文"}}
+	o := &Orchestrator{skills: skills}
+	for _, markdown := range []bool{false, true} {
+		cfg.Agent.ReplyMarkdown = markdown
+		cfg.Agent.Prompt = settings.PromptSections{}
+		base := NewBrain(nil, nil, cfg, skills, catalog.NewClient()).system
+		cfg.Agent.Prompt = settings.PromptSections{
+			Identity: "我是{brand}的向导。", Scope: "只答安装问题", Strategy: "先确认版本", Style: "使用短句",
+		}
+		got := o.PreviewPrompt(cfg.Brand, cfg.Agent, true)
+		if got != NewBrain(nil, nil, cfg, skills, catalog.NewClient()).system {
+			t.Fatal("预览与实际客服提示词不一致")
+		}
+		for _, part := range []string{"我是知微的向导。", "知微：客服。", "只答安装问题", "先确认版本", "使用短句",
+			openUser, "kb_search", "transfer_to_human", NoAnswer, "【保密】", "model_catalog", "pricing：价格说明", "保留旧口径"} {
+			if !strings.Contains(got, part) {
+				t.Errorf("提示词缺少 %q", part)
+			}
+		}
+		if strings.Contains(got, "技能正文") || strings.Contains(got, "官方在线客服") || strings.Contains(got, PromptDefaults(markdown).Style) {
+			t.Fatal("混入了技能正文或被覆盖的默认文案")
+		}
+		cfg.Agent.Prompt = settings.PromptSections{Identity: "  ", Style: "\n"}
+		if o.PreviewPrompt(cfg.Brand, cfg.Agent, true) != base {
+			t.Fatal("清空后应恢复默认提示词")
+		}
 	}
 }
 

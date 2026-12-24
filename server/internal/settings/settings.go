@@ -62,7 +62,16 @@ type LLM struct {
 	TimeoutSec  int     `json:"timeoutSec"`
 }
 
+// PromptSections 只存管理员覆盖的文案，空值跟随程序内置默认值。
+type PromptSections struct {
+	Identity string `json:"identity"`
+	Scope    string `json:"scope"`
+	Strategy string `json:"strategy"`
+	Style    string `json:"style"`
+}
+
 type Agent struct {
+	Prompt PromptSections `json:"prompt"`
 	// ExtraPrompt 部署方追加的业务口径，拼在固定 system prompt 末尾（仍属 system，保持恒定利于缓存）
 	ExtraPrompt string `json:"extraPrompt"`
 	// HistoryLimit 个人会话历史条数，群背景最多取此值与 10 的较小值；0 关闭两者。

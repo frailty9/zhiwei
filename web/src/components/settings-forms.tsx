@@ -5,6 +5,7 @@ import { CheckCircle2Icon, PlugZapIcon } from "lucide-react"
 import { useState } from "react"
 
 import { Field } from "@/components/common"
+import { PromptEditor } from "@/components/prompt-editor"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -247,13 +248,11 @@ export function TelegramForm({ value, onChange }: FormProps<TelegramSettings>) {
   )
 }
 
-export function AgentForm({ value, onChange }: FormProps<AgentSettings>) {
+export function AgentForm({ value, onChange, brand, catalogEnabled }: FormProps<AgentSettings> & { brand: Brand; catalogEnabled: boolean }) {
   const set = (patch: Partial<AgentSettings>) => onChange({ ...value, ...patch })
   return (
     <div className="grid gap-5">
-      <Field label="业务口径补充" hint="追加到系统提示词末尾：价格规则、禁止承诺事项、常用话术等。保持稳定，频繁改动会降低缓存命中" htmlFor="agent-extra">
-        <Textarea id="agent-extra" rows={6} value={value.extraPrompt} onChange={(e) => set({ extraPrompt: e.target.value })} placeholder="例如：退款统一引导用户提交工单，不承诺到账时间。" />
-      </Field>
+      <PromptEditor agent={value} brand={brand} catalogEnabled={catalogEnabled} onChange={onChange} />
       <div className="grid gap-5 sm:grid-cols-3">
         <Field label="历史消息条数" hint="个人历史按此值读取，群聊背景另取最多 10 条且受此值限制。设为 0 时两者都关闭。">
           <NumberInput value={value.historyLimit} onChange={(n) => set({ historyLimit: n })} />

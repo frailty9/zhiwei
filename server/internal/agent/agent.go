@@ -86,7 +86,7 @@ func NewBrain(client llm.Client, index *kb.Index, cfg settings.All, skills []ski
 	}
 	b := &Brain{
 		client: client, index: index, cfg: cfg, catalog: cat,
-		system:      systemPrompt(cfg.Brand, cfg.Agent.ExtraPrompt, cfg.Agent.ReplyMarkdown, skills, cat != nil),
+		system:      systemPrompt(cfg.Brand, cfg.Agent, skills, cat != nil),
 		judgeSystem: answerableSystem(cfg.Brand, skills),
 		skills:      map[string]skill.Skill{},
 	}

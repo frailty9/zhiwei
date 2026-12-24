@@ -16,7 +16,7 @@
 <tbody>
 <tr><td>文档编号</td><td>FA-DD-004</td></tr>
 <tr><td>文档名称</td><td>客服 Agent（触发编排 + LLM 直连工具循环）详细设计书</td></tr>
-<tr><td>版本</td><td>0.8</td></tr>
+<tr><td>版本</td><td>0.14</td></tr>
 <tr><td>作成日</td><td>2026-10-23</td></tr>
 <tr><td>对应实现</td><td><code>server/internal/agent/{orchestrator,agent,prompt,images}.go</code>、<code>server/internal/media/media.go</code>、<code>server/internal/catalog/{catalog,format}.go</code>、<code>server/internal/llm/{llm,openai,anthropic}.go</code>、<code>server/internal/store/conversations.go</code>（<code>RecordLLMCall</code>）、<code>server/internal/store/usage.go</code>、测试 <code>prompt_test.go</code> / <code>images_test.go</code> / <code>anthropic_test.go</code> / <code>media_test.go</code></td></tr>
 </tbody>
@@ -38,6 +38,7 @@
 <tr><td>0.11</td><td>2026-12-20</td><td>纯空点名仅由提问者本人的近期有效发言触发推理</td></tr>
 <tr><td>0.12</td><td>2026-12-20</td><td>统一主动回复推理，允许模型按需解答、引导或静默</td></tr>
 <tr><td>0.13</td><td>2026-12-22</td><td>群消息按渠道提供的点名结果分流</td></tr>
+<tr><td>0.14</td><td>2026-12-24</td><td>支持分区编辑客服系统提示词和预览草稿，保留固定规则和动态目录。</td></tr>
 </tbody>
 </table>
 <hr>
@@ -76,7 +77,7 @@
 </ul>
 <h3>2.3 前提条件・制约事项</h3>
 <ul>
-<li><strong>system prompt 必须逐字节恒定</strong>（只依赖品牌与「业务口径补充」）：检索结果、引用、时间等动态内容一律放 user 侧，才能稳定命中提供方 prompt cache（实测缓存命中输入量约为未命中的 2 倍）。</li>
+<li><strong>system prompt 必须逐字节恒定</strong>（品牌、客服策略、模型目录开关与启用技能不变时）：检索结果、引用、时间等动态内容一律放 user 侧，才能稳定命中提供方 prompt cache（实测缓存命中输入量约为未命中的 2 倍）。</li>
 <li>所选模型必须支持 function calling；不支持的端点会忽略 tools，表现为从不查库、从不转人工（体验台可观察）。</li>
 <li>队列与快照在进程内，单实例前提（FA-DD-001）。</li>
 </ul>
@@ -312,6 +313,7 @@
 <tr><td>llm.temperature</td><td>0.3</td><td>上游以 400 拒收（错误信息含 temperature，如 Claude Opus 5.5「`temperature` is deprecated for this model」）时去掉重试一次，该客户端此后不再发送；改设置会新建客户端重新探测</td></tr>
 <tr><td>llm.maxTokens</td><td>1024</td><td>64~32000</td></tr>
 <tr><td>llm.timeoutSec</td><td>60</td><td>5~600，单次 HTTP 调用</td></tr>
+<tr><td>agent.prompt</td><td>各字段为空串</td><td>identity（身份，支持 {brand}）、scope（业务范围）、strategy（澄清策略）、style（语气风格）。空白回退内置文案，默认风格跟随 replyMarkdown。固定来源、信任边界、图片、脱敏、工具、排版、保密和静默规则始终拼入。只影响客服回复及体验台。</td></tr>
 <tr><td>agent.extraPrompt</td><td>""</td><td>业务口径补充，拼入 system</td></tr>
 <tr><td>agent.historyLimit</td><td>20</td><td>0~200</td></tr>
 <tr><td>agent.idleResetMin</td><td>30</td><td>0 = 不截断</td></tr>

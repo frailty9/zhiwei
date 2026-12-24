@@ -136,6 +136,14 @@ func (o *Orchestrator) ReloadSkills(ctx context.Context) error {
 	return nil
 }
 
+// PreviewPrompt 按草稿和当前启用的技能预览，无需配置或调用模型。
+func (o *Orchestrator) PreviewPrompt(brand settings.Brand, ag settings.Agent, catalogEnabled bool) string {
+	o.mu.Lock()
+	skills := o.skills
+	o.mu.Unlock()
+	return systemPrompt(brand, ag, skills, catalogEnabled)
+}
+
 func (o *Orchestrator) snapshot() (settings.All, *Brain) {
 	o.mu.Lock()
 	defer o.mu.Unlock()

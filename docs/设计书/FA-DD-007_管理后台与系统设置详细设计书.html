@@ -16,7 +16,7 @@
 <tbody>
 <tr><td>文档编号</td><td>FA-DD-007</td></tr>
 <tr><td>文档名称</td><td>管理后台（总览 / 体验台 / 系统设置）与设置分区详细设计书</td></tr>
-<tr><td>版本</td><td>0.7</td></tr>
+<tr><td>版本</td><td>0.9</td></tr>
 <tr><td>作成日</td><td>2026-10-23</td></tr>
 <tr><td>对应实现</td><td><code>server/internal/settings/settings.go</code>、<code>server/internal/runtime/runtime.go</code>、<code>server/internal/httpapi/server.go</code>（overview / settings / playground / message-images）、<code>server/internal/httpapi/usage.go</code>、<code>server/internal/store/usage.go</code>、<code>server/internal/logbuf/logbuf.go</code>、<code>server/cmd/zhiwei/main.go</code>、<code>web/src/app/admin/{layout,page}.tsx</code>、<code>web/src/app/admin/{settings,playground,usage,logs}/page.tsx</code>、<code>web/src/components/conversation-panel.tsx</code>、<code>web/src/components/{common,settings-forms}.tsx</code>、<code>web/src/app/globals.css</code>、<code>web/src/components/ui/*</code></td></tr>
 </tbody>
@@ -33,6 +33,7 @@
 <tr><td>0.6</td><td>2026-10-24</td><td>新增设置分区 modelCatalog 与「模型目录」标签（含测试连接与示例报价）；技能页内置工具 model_catalog 可直接启停</td></tr>
 <tr><td>0.7</td><td>2026-10-25</td><td>新增「用量统计」（4.7）、「运行日志」（4.8）页；导航运营组加「问题排行」「用量统计」、群运营组加「群管理」（FA-DD-008）；总览「今日」改按浏览器时区；体验台可上传 / 粘贴图片，会话抽屉显示客户图片；设置分区新增 topics / groups，客服策略新增「识别图片」；系统设置保存时不回写 groups；保存设置前克隆切片，校验失败不会改脏当前设置</td></tr>
 <tr><td>0.8</td><td>2026-11-05</td><td>设置分区新增 moderation（群运营标签加「群消息治理」表单，入群审核表单加模型审核标准 / 私聊验证问题 / 回复时限）；群运营组加「消息治理」页（FA-DD-008 4.8）；用量统计用途标签加「入群审核」「群消息治理」</td></tr>
+<tr><td>0.9</td><td>2026-12-24</td><td>客服策略增加系统提示词分区编辑、恢复本区默认和草稿预览。</td></tr>
 </tbody>
 </table>
 <hr>
@@ -99,6 +100,8 @@
 <p>掩码字段：<code>llm.apiKey</code>、<code>qqbot.appSecret</code>、<code>telegram.botToken</code>、<code>wecom.secret</code>、<code>wecom.encodingAesKey</code>、<code>embedding.apiKey</code>。规则：空 → 空；≤4 字符 → <code>••••</code>；否则 <code>••••</code> + 后 4 位。回写时只要包含 <code>••••</code> 即视为未修改。</p>
 <h3>4.4 设置页结构</h3>
 <p>分段标签：大模型（预设按钮 + 测试连接）/ 客服策略 / 向量检索（测试连接：返回耗时、维数与两组示例相似度）/ 群运营（主动回复、问题排行、入群欢迎、入群审核、群消息治理）/ 反思沉淀 / 品牌 / QQ 机器人 / Telegram / 企业微信（预留说明）/ 账号（改密）。表单组件与初始化向导共用（<code>settings-forms.tsx</code>），一处修改两处生效。页头一个主按钮「保存设置」（设计系统：一屏一个主按钮）。</p>
+<p>客服策略下可编辑身份与人设、业务范围、回答策略、回复风格及原有业务口径补充。管理员通过 <code>GET /api/settings/prompt-defaults?markdown=true</code> 读取当前排版模式的默认文案（纯文本传 false）。前四项分别保存在 <code>agent.prompt</code> 下，业务口径继续使用 <code>agent.extraPrompt</code>。恢复本区默认只清空对应草稿，保存设置后生效。</p>
+<p>管理员调用 <code>POST /api/settings/prompt-preview</code>，提交 brand、agent 和 catalogEnabled，返回 prompt 全文。使用当前启用的技能和线上相同的组装逻辑，无需配置大模型，不写入数据库。</p>
 <h3>4.5 体验台前端（F-06）</h3>
 <p>左侧对话（Enter 发送、Shift+Enter 换行、输入法组合中不触发），右侧「本轮详情」：模型、耗时、输入 / 输出 / 缓存命中 token、转人工提示、预检索命中（带分数）、工具调用（可展开结果）。「新对话」清空界面并让下一条以 <code>reset=true</code> 发送。输入框左侧可选图片，也可直接粘贴截图（最多 4 张、单张 10MB，前端读成 data URL 随请求发送）；回复下方标出「看了 N 张图」，上游拒收图片时标「模型拒收图片，已去图重试」。</p>
 <p>会话抽屉：客户消息带图片且图片未过期时，显示缩略图（点开看缩放后的原图），正文里的「[图片]」占位不再重复；图片 30 天后清理，占位留着说明发过图。</p>

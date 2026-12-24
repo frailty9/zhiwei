@@ -73,6 +73,10 @@ func (s *Server) Handler() http.Handler {
 	a.GET("/logs", s.listLogs)
 	a.GET("/settings", s.getSettings)
 	a.PUT("/settings", s.putSettings)
+	a.GET("/settings/prompt-defaults", func(c *gin.Context) {
+		c.JSON(http.StatusOK, agent.PromptDefaults(c.Query("markdown") == "true"))
+	})
+	a.POST("/settings/prompt-preview", s.previewPrompt)
 	a.POST("/settings/llm-test", s.settingsLLMTest)
 	a.POST("/settings/embedding-test", s.settingsEmbeddingTest)
 	a.POST("/settings/catalog-test", s.settingsCatalogTest)
@@ -331,6 +335,18 @@ func (s *Server) putSettings(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, s.rt.Settings.Get().Masked())
+}
+
+func (s *Server) previewPrompt(c *gin.Context) {
+	var req struct {
+		Brand          settings.Brand `json:"brand"`
+		Agent          settings.Agent `json:"agent"`
+		CatalogEnabled bool           `json:"catalogEnabled"`
+	}
+	if !bind(c, &req) {
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"prompt": s.rt.Agent.PreviewPrompt(req.Brand, req.Agent, req.CatalogEnabled)})
 }
 
 func (s *Server) settingsLLMTest(c *gin.Context) {

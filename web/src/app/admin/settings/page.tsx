@@ -134,7 +134,7 @@ export default function SettingsPage() {
           ) : (
             <div className="max-w-3xl">
               {tab === "llm" && <LLMForm value={cfg.llm} onChange={(llm) => setCfg({ ...cfg, llm })} testUrl="/api/settings/llm-test" />}
-              {tab === "agent" && <AgentForm value={cfg.agent} onChange={(agent) => setCfg({ ...cfg, agent })} />}
+              {tab === "agent" && <AgentForm brand={cfg.brand} catalogEnabled={cfg.modelCatalog.enabled} value={cfg.agent} onChange={(agent) => setCfg({ ...cfg, agent })} />}
               {tab === "groupops" && (
                 <div className="grid gap-10">
                   <section className="grid gap-4">
